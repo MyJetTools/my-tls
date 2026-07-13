@@ -8,6 +8,12 @@ edition = "2021"
 
 [features]
 default = []
+# Unlocks the dangerous, opt-in code path (`create_tls_client_config_ex` with
+# `accept_invalid_certificate == true`) that lets a TLS client accept
+# invalid/untrusted server certificates. Enabling the feature alone changes
+# nothing: full verification stays on until a caller explicitly opts in per
+# request. Do NOT opt in against untrusted or production endpoints.
+dangerous-tls = []
 
 
 [dependencies]
@@ -18,6 +24,8 @@ rust-extensions = { tag = "0.1.5", git = "https://github.com/MyJetTools/rust-ext
 pem = "*"
 rustls-pki-types = { version = "*" }
 rcgen = { version = "*" }
+# time 0.3.48 breaks rcgen 0.14.8 (conflicting From impls, E0119); remove the cap when a fixed rcgen is out
+time = ">=0.3, <0.3.48"
 rustls-pemfile = { version = "*" }
 x509-parser = { version = "*" }
 
