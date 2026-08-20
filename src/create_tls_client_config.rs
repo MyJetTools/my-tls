@@ -37,7 +37,17 @@ pub fn create_tls_client_config_ex(
     client_certificate: &Option<ClientCertificate>,
     accept_invalid_certificate: bool,
 ) -> Result<ClientConfig, crate::tokio_rustls::rustls::Error> {
+    #[cfg(feature = "with-crypto-providers")]
     crate::install_default_crypto_providers();
+
+    // `ClientConfig::builder()` panics when no provider is installed and rustls
+    // cannot pick one from crate features — which is exactly the situation
+    // without `with-crypto-providers`. Turn that into an error instead.
+    if crate::tokio_rustls::rustls::crypto::CryptoProvider::get_default().is_none() {
+        return Err(crate::tokio_rustls::rustls::Error::General(
+            "No rustls CryptoProvider is installed for this process. Enable the 'with-crypto-providers' feature of the my-tls crate, or call CryptoProvider::install_default() yourself before building a TLS client config".to_string(),
+        ));
+    }
 
     let builder = crate::tokio_rustls::rustls::ClientConfig::builder();
 
@@ -73,6 +83,38 @@ pub fn create_tls_client_config_ex(
     };
 
     Ok(client_config)
+}
+
+/// Without `with-crypto-providers` my-tls installs nothing, so a build that also
+/// never installs a provider itself must get a clear error — not the panic that
+/// `ClientConfig::builder()` would raise on its own.
+#[cfg(all(test, not(feature = "with-crypto-providers")))]
+mod tests {
+    #[test]
+    fn errors_instead_of_panicking_without_a_provider() {
+        let err = super::create_tls_client_config(&None).unwrap_err();
+
+        match err {
+            crate::tokio_rustls::rustls::Error::General(msg) => {
+                assert!(
+                    msg.contains("No rustls CryptoProvider is installed"),
+                    "{}",
+                    msg
+                )
+            }
+            other => panic!("unexpected error: {:?}", other),
+        }
+    }
+}
+
+/// With `with-crypto-providers` my-tls installs ring itself, so building a
+/// config must succeed without the caller doing anything.
+#[cfg(all(test, feature = "with-crypto-providers"))]
+mod tests_with_provider {
+    #[test]
+    fn builds_a_client_config_with_the_bundled_provider() {
+        super::create_tls_client_config(&None).unwrap();
+    }
 }
 
 #[derive(Debug)]
@@ -117,8 +159,8 @@ mod danger {
 
     impl AcceptAnyServerCert {
         pub fn new() -> Self {
-            // The default provider is installed by `install_default_crypto_providers`
-            // before this verifier is ever constructed.
+            // `super::create_tls_client_config_ex` — the only constructor path —
+            // has already verified that a provider is installed.
             let provider = CryptoProvider::get_default()
                 .expect(
                     "A default CryptoProvider must be installed before building a TLS client config",

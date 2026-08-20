@@ -41,7 +41,7 @@ fn generate_pk(cn_name: String) -> Result<(CertificateDer<'static>, String), rcg
 
     let cert = certified_key.cert.der().clone();
 
-    let key_pair = certified_key.key_pair.serialize_pem();
+    let key_pair = certified_key.signing_key.serialize_pem();
 
     Ok((cert, key_pair))
 }
@@ -77,6 +77,11 @@ mod tests {
 
     #[test]
     fn generate_private_key() {
-        let _ = super::generate("localhost".to_string());
+        // Also covers the provider-agnostic signing path: rcgen -> PEM ->
+        // rustls_pemfile -> ssl::load_signing_key -> installed CryptoProvider.
+        let result = super::generate("localhost".to_string()).unwrap();
+
+        assert!(!result.certificate.is_empty());
+        assert!(!result.certified_key.cert.is_empty());
     }
 }
