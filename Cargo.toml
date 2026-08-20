@@ -24,7 +24,7 @@ default = []
 # before asking my-tls for a `ClientConfig` or a `CertifiedKey`. Those calls read
 # the installed provider through `CryptoProvider::key_provider`, so any provider
 # works; if none is installed they return an error rather than panicking.
-with-crypto-providers = ["tokio-rustls/ring", "dep:rcgen"]
+with-ring-crypto-providers = ["tokio-rustls/ring", "dep:rcgen"]
 # Unlocks the dangerous, opt-in code path (`create_tls_client_config_ex` with
 # `accept_invalid_certificate == true`) that lets a TLS client accept
 # invalid/untrusted server certificates. Enabling the feature alone changes
@@ -35,7 +35,7 @@ dangerous-tls = []
 
 [dependencies]
 # No provider feature here on purpose — the provider is selected by the
-# `with-crypto-providers` feature above (or by the consumer). This list is
+# `with-ring-crypto-providers` feature above (or by the consumer). This list is
 # tokio-rustls' default feature set minus `aws_lc_rs`, whose aws-lc-sys C build
 # we do not want to inflict on consumers.
 tokio-rustls = { version = "0.26.*", default-features = false, features = [
@@ -48,7 +48,7 @@ rust-extensions = { tag = "0.1.5", git = "https://github.com/MyJetTools/rust-ext
 pem = "*"
 rustls-pki-types = { version = "*" }
 # Only used by `self_signed_cert`, which needs a crypto backend — hence optional
-# and pulled in by `with-crypto-providers`. Pinned to the ring backend so a
+# and pulled in by `with-ring-crypto-providers`. Pinned to the ring backend so a
 # future change of rcgen's defaults cannot drag aws-lc-sys back in.
 rcgen = { version = "*", default-features = false, features = [
     "pem",

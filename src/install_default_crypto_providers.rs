@@ -3,7 +3,7 @@
 /// Idempotent: the first caller wins and every later call is a no-op, so it is
 /// safe to call from library code on every entry point.
 ///
-/// Only compiled with the `with-crypto-providers` feature — that feature is what
+/// Only compiled with the `with-ring-crypto-providers` feature — that feature is what
 /// links ring (and its bundled C/assembly build) into the dependency graph.
 /// Without it the consumer installs a provider of its own choosing instead.
 ///
