@@ -8,9 +8,12 @@ pub use certs_iterator::*;
 
 pub mod ssl;
 
-// Certificate generation needs a crypto backend (rcgen -> ring), so it lives
-// behind the same feature that links the provider.
-#[cfg(feature = "with-ring-crypto-providers")]
+// Certificate generation needs a crypto backend, so it lives behind the provider
+// features - ring's own, or our pure-Rust p256 signer.
+#[cfg(any(
+    feature = "with-ring-crypto-providers",
+    feature = "with-rust-crypto-providers"
+))]
 pub mod self_signed_cert;
 
 pub mod crl;
@@ -20,9 +23,15 @@ pub extern crate tokio_rustls;
 mod create_tls_client_config;
 pub use create_tls_client_config::*;
 
-#[cfg(feature = "with-ring-crypto-providers")]
+#[cfg(any(
+    feature = "with-ring-crypto-providers",
+    feature = "with-rust-crypto-providers"
+))]
 mod install_default_crypto_providers;
-#[cfg(feature = "with-ring-crypto-providers")]
+#[cfg(any(
+    feature = "with-ring-crypto-providers",
+    feature = "with-rust-crypto-providers"
+))]
 pub use install_default_crypto_providers::*;
 pub mod cert_info;
 

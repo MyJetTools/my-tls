@@ -24,7 +24,24 @@ default = []
 # before asking my-tls for a `ClientConfig` or a `CertifiedKey`. Those calls read
 # the installed provider through `CryptoProvider::key_provider`, so any provider
 # works; if none is installed they return an error rather than panicking.
-with-ring-crypto-providers = ["tokio-rustls/ring", "dep:rcgen"]
+with-ring-crypto-providers = ["dep:rcgen", "rcgen/ring", "tokio-rustls/ring"]
+# The pure-Rust alternative to the feature above: same functionality, no C
+# toolchain anywhere. Uses rustls-graviola as the CryptoProvider (its assembly is
+# embedded in Rust via global_asm!, and it has no build script at all), and drives
+# rcgen with our own p256-based signer instead of rcgen's ring backend.
+#
+# Trade-offs vs ring: graviola supports ONLY x86_64 and aarch64 - it is a hard
+# compile_error! on any other architecture - and it is a much younger, far less
+# widely deployed crypto implementation than ring. Prefer the ring feature unless
+# the C toolchain is what you need to get rid of.
+#
+# If both provider features are enabled - which `--all-features` does - ring wins.
+with-rust-crypto-providers = [
+    "dep:rustls-graviola",
+    "dep:rcgen",
+    "dep:p256",
+    "dep:sha2",
+]
 # Unlocks the dangerous, opt-in code path (`create_tls_client_config_ex` with
 # `accept_invalid_certificate == true`) that lets a TLS client accept
 # invalid/untrusted server certificates. Enabling the feature alone changes
@@ -47,12 +64,12 @@ lazy_static = "*"
 rust-extensions = { tag = "0.1.5", git = "https://github.com/MyJetTools/rust-extensions.git" }
 pem = "*"
 rustls-pki-types = { version = "*" }
-# Only used by `self_signed_cert`, which needs a crypto backend — hence optional
-# and pulled in by `with-ring-crypto-providers`. Pinned to the ring backend so a
-# future change of rcgen's defaults cannot drag aws-lc-sys back in.
+# Only used by `self_signed_cert`. `default-features = false` keeps rcgen's own
+# crypto backend out: `with-ring-crypto-providers` adds `rcgen/ring`, while
+# `with-rust-crypto-providers` supplies a pure-Rust signer instead. Never enable
+# rcgen's default features - they would pull in a backend on their own.
 rcgen = { version = "*", default-features = false, features = [
     "pem",
-    "ring",
 ], optional = true }
 # time 0.3.48 breaks rcgen 0.14.8 (conflicting From impls, E0119); remove the cap when a fixed rcgen is out
 time = ">=0.3, <0.3.48"
@@ -63,3 +80,13 @@ x509-parser = { version = "*" }
 # nothing and it gives Windows the PKCS#12 support the openssl-based code never
 # had (that code was `cfg(unix)`-only).
 p12-keystore = { version = "0.3" }
+# --- pure-Rust crypto stack, all gated behind `with-rust-crypto-providers` ---
+# rustls CryptoProvider with no C at all: graviola ships its assembly inside Rust
+# via global_asm! and has no build script.
+rustls-graviola = { version = "0.4", optional = true }
+# ECDSA P-256/SHA-256 signer for rcgen, replacing rcgen's ring backend. 0.14 and
+# not 0.13 on purpose: it uses sha2 0.11, which unifies with what p12-keystore
+# already pulls instead of duplicating sha2/digest.
+p256 = { version = "0.14", features = ["ecdsa", "pkcs8"], optional = true }
+# Only used to derive the certificate serial number exactly the way rcgen does.
+sha2 = { version = "0.11", optional = true }

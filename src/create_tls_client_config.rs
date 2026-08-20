@@ -37,15 +37,18 @@ pub fn create_tls_client_config_ex(
     client_certificate: &Option<ClientCertificate>,
     accept_invalid_certificate: bool,
 ) -> Result<ClientConfig, crate::tokio_rustls::rustls::Error> {
-    #[cfg(feature = "with-ring-crypto-providers")]
+    #[cfg(any(
+        feature = "with-ring-crypto-providers",
+        feature = "with-rust-crypto-providers"
+    ))]
     crate::install_default_crypto_providers();
 
     // `ClientConfig::builder()` panics when no provider is installed and rustls
     // cannot pick one from crate features — which is exactly the situation
-    // without `with-ring-crypto-providers`. Turn that into an error instead.
+    // when neither provider feature is on. Turn that into an error instead.
     if crate::tokio_rustls::rustls::crypto::CryptoProvider::get_default().is_none() {
         return Err(crate::tokio_rustls::rustls::Error::General(
-            "No rustls CryptoProvider is installed for this process. Enable the 'with-ring-crypto-providers' feature of the my-tls crate, or call CryptoProvider::install_default() yourself before building a TLS client config".to_string(),
+            "No rustls CryptoProvider is installed for this process. Enable either the 'with-ring-crypto-providers' or the 'with-rust-crypto-providers' feature of the my-tls crate, or call CryptoProvider::install_default() yourself before building a TLS client config".to_string(),
         ));
     }
 
@@ -85,10 +88,16 @@ pub fn create_tls_client_config_ex(
     Ok(client_config)
 }
 
-/// Without `with-ring-crypto-providers` my-tls installs nothing, so a build that also
+/// With neither provider feature my-tls installs nothing, so a build that also
 /// never installs a provider itself must get a clear error — not the panic that
 /// `ClientConfig::builder()` would raise on its own.
-#[cfg(all(test, not(feature = "with-ring-crypto-providers")))]
+#[cfg(all(
+    test,
+    not(any(
+        feature = "with-ring-crypto-providers",
+        feature = "with-rust-crypto-providers"
+    ))
+))]
 mod tests {
     #[test]
     fn errors_instead_of_panicking_without_a_provider() {
@@ -107,9 +116,15 @@ mod tests {
     }
 }
 
-/// With `with-ring-crypto-providers` my-tls installs ring itself, so building a
+/// With either provider feature my-tls installs a provider itself, so building a
 /// config must succeed without the caller doing anything.
-#[cfg(all(test, feature = "with-ring-crypto-providers"))]
+#[cfg(all(
+    test,
+    any(
+        feature = "with-ring-crypto-providers",
+        feature = "with-rust-crypto-providers"
+    )
+))]
 mod tests_with_provider {
     #[test]
     fn builds_a_client_config_with_the_bundled_provider() {
