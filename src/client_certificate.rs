@@ -56,7 +56,7 @@ impl ClientCertificate {
 
     pub fn get_certified_key(&self) -> tokio_rustls::rustls::sign::CertifiedKey {
         let private_key =
-            tokio_rustls::rustls::crypto::aws_lc_rs::sign::any_supported_type(&self.private_key)
+            tokio_rustls::rustls::crypto::ring::sign::any_supported_type(&self.private_key)
                 .unwrap();
         tokio_rustls::rustls::sign::CertifiedKey::new(self.cert_chain.clone(), private_key)
     }

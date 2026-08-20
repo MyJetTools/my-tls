@@ -17,7 +17,11 @@ dangerous-tls = []
 
 
 [dependencies]
-tokio-rustls = { version = "0.26.*", features = ["ring"] }
+tokio-rustls = { version = "0.26.*", default-features = false, features = [
+    "ring",
+    "tls12",
+    "logging",
+] }
 tokio = { version = "*", features = ["fs"] }
 lazy_static = "*"
 rust-extensions = { tag = "0.1.5", git = "https://github.com/MyJetTools/rust-extensions.git" }
