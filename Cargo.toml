@@ -58,6 +58,8 @@ rcgen = { version = "*", default-features = false, features = [
 time = ">=0.3, <0.3.48"
 rustls-pemfile = { version = "*" }
 x509-parser = { version = "*" }
-
-[target.'cfg(unix)'.dependencies]
-openssl = { version = "*" }
+# Pure-Rust PKCS#12/PFX parser, replacing the `openssl` crate. Unconditional on
+# purpose: it needs no crypto provider and no C toolchain, so it costs consumers
+# nothing and it gives Windows the PKCS#12 support the openssl-based code never
+# had (that code was `cfg(unix)`-only).
+p12-keystore = { version = "0.3" }
