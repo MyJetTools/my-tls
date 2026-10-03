@@ -1,3 +1,5 @@
+mod error;
+pub use error::*;
 mod client_certificate;
 
 pub use client_certificate::*;
@@ -35,25 +37,23 @@ mod install_default_crypto_providers;
 pub use install_default_crypto_providers::*;
 pub mod cert_info;
 
-pub fn get_trusted_certs(other_certs: Option<&[u8]>) -> tokio_rustls::rustls::RootCertStore {
+/// The bundled root certificates, plus the certificates of `other_certs` - PEM text
+/// that a service reads from its settings, so a block of it that is not PEM is an error.
+pub fn get_trusted_certs(
+    other_certs: Option<&[u8]>,
+) -> Result<tokio_rustls::rustls::RootCertStore, MyTlsError> {
     let mut root_cert_store = tokio_rustls::rustls::RootCertStore::empty();
 
-    let certificates_iterator = CertificatesIterator::new(ALL_CERTIFICATES);
-
-    root_cert_store.add_parsable_certificates(
-        certificates_iterator
-            .into_iter()
-            .map(|itm| pem_to_der(&ALL_CERTIFICATES[itm.0..itm.1])),
-    );
+    root_cert_store.add_parsable_certificates(bundled_certificates());
 
     if let Some(other_certs) = other_certs {
-        let certificates_iterator = CertificatesIterator::new(other_certs);
-        root_cert_store.add_parsable_certificates(
-            certificates_iterator
-                .into_iter()
-                .map(|itm| pem_to_der(&other_certs[itm.0..itm.1])),
-        );
+        let other_certs = CertificatesIterator::new(other_certs)
+            .filter_map(|(from, to)| other_certs.get(from..to))
+            .map(pem_to_der)
+            .collect::<Result<Vec<_>, _>>()?;
+
+        root_cert_store.add_parsable_certificates(other_certs);
     }
 
-    root_cert_store
+    Ok(root_cert_store)
 }

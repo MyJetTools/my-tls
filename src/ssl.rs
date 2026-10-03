@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
-use tokio_rustls::rustls::{crypto::CryptoProvider, sign::SigningKey, Error};
+use tokio_rustls::rustls::{crypto::CryptoProvider, sign::SigningKey};
 
-const NO_CRYPTO_PROVIDER: &str = "No rustls CryptoProvider is installed for this process. Enable either the 'with-ring-crypto-providers' or the 'with-rust-crypto-providers' feature of the my-tls crate, or call CryptoProvider::install_default() yourself before using my-tls";
+use crate::MyTlsError;
 
 /// Parses a private key with whatever [`CryptoProvider`] is installed for the
 /// process.
@@ -15,25 +15,24 @@ const NO_CRYPTO_PROVIDER: &str = "No rustls CryptoProvider is installed for this
 /// choice — and the responsibility to install one — belongs to the consumer.
 pub fn load_signing_key(
     private_key: &PrivateKeyDer<'static>,
-) -> Result<Arc<dyn SigningKey>, Error> {
+) -> Result<Arc<dyn SigningKey>, MyTlsError> {
     #[cfg(any(
         feature = "with-ring-crypto-providers",
         feature = "with-rust-crypto-providers"
     ))]
     crate::install_default_crypto_providers();
 
-    let provider = CryptoProvider::get_default()
-        .ok_or_else(|| Error::General(NO_CRYPTO_PROVIDER.to_string()))?;
+    let provider = CryptoProvider::get_default().ok_or(MyTlsError::NoCryptoProvider)?;
 
-    provider
+    Ok(provider
         .key_provider
-        .load_private_key(private_key.clone_key())
+        .load_private_key(private_key.clone_key())?)
 }
 
 pub fn calc_cert_key(
     private_key: &PrivateKeyDer<'static>,
     certificates: Vec<CertificateDer<'static>>,
-) -> Result<tokio_rustls::rustls::sign::CertifiedKey, tokio_rustls::rustls::Error> {
+) -> Result<tokio_rustls::rustls::sign::CertifiedKey, MyTlsError> {
     let private_key = load_signing_key(private_key)?;
     Ok(tokio_rustls::rustls::sign::CertifiedKey::new(
         certificates.clone(),

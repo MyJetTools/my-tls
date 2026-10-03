@@ -90,3 +90,8 @@ rustls-graviola = { version = "0.4", optional = true }
 p256 = { version = "0.14", features = ["ecdsa", "pkcs8"], optional = true }
 # Only used to derive the certificate serial number exactly the way rcgen does.
 sha2 = { version = "0.11", optional = true }
+
+[dev-dependencies]
+# The library only needs `fs`; the tests of `ClientCertificate::from_pks12_file`
+# need a runtime to await it on.
+tokio = { version = "*", features = ["fs", "rt", "macros"] }

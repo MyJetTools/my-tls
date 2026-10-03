@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use tokio_rustls::rustls::{client::ResolvesClientCert, ClientConfig};
+use tokio_rustls::rustls::{client::ResolvesClientCert, crypto::CryptoProvider, ClientConfig};
 
-use crate::ClientCertificate;
+use crate::{ClientCertificate, MyTlsError};
 
 /// Builds a [`ClientConfig`] with full server-certificate verification against
 /// the bundled root CA store.
@@ -11,7 +11,7 @@ use crate::ClientCertificate;
 /// certificates use [`create_tls_client_config_ex`].
 pub fn create_tls_client_config(
     client_certificate: &Option<ClientCertificate>,
-) -> Result<ClientConfig, crate::tokio_rustls::rustls::Error> {
+) -> Result<ClientConfig, MyTlsError> {
     create_tls_client_config_ex(client_certificate, false)
 }
 
@@ -36,7 +36,7 @@ pub fn create_tls_client_config(
 pub fn create_tls_client_config_ex(
     client_certificate: &Option<ClientCertificate>,
     accept_invalid_certificate: bool,
-) -> Result<ClientConfig, crate::tokio_rustls::rustls::Error> {
+) -> Result<ClientConfig, MyTlsError> {
     #[cfg(any(
         feature = "with-ring-crypto-providers",
         feature = "with-rust-crypto-providers"
@@ -45,34 +45,33 @@ pub fn create_tls_client_config_ex(
 
     // `ClientConfig::builder()` panics when no provider is installed and rustls
     // cannot pick one from crate features — which is exactly the situation
-    // when neither provider feature is on. Turn that into an error instead.
-    if crate::tokio_rustls::rustls::crypto::CryptoProvider::get_default().is_none() {
-        return Err(crate::tokio_rustls::rustls::Error::General(
-            "No rustls CryptoProvider is installed for this process. Enable either the 'with-ring-crypto-providers' or the 'with-rust-crypto-providers' feature of the my-tls crate, or call CryptoProvider::install_default() yourself before building a TLS client config".to_string(),
-        ));
-    }
+    // when neither provider feature is on — and it unwraps the check that the
+    // provider can serve the default protocol versions. So the provider is taken
+    // here, and that check is the `?` of `with_safe_default_protocol_versions`.
+    let provider = CryptoProvider::get_default().ok_or(MyTlsError::NoCryptoProvider)?;
 
-    let builder = crate::tokio_rustls::rustls::ClientConfig::builder();
+    let builder = ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()?;
 
     let config_builder = if accept_invalid_certificate {
         #[cfg(feature = "dangerous-tls")]
         {
             builder
                 .dangerous()
-                .with_custom_certificate_verifier(Arc::new(danger::AcceptAnyServerCert::new()))
+                .with_custom_certificate_verifier(Arc::new(danger::AcceptAnyServerCert::new(
+                    provider.clone(),
+                )))
         }
         #[cfg(not(feature = "dangerous-tls"))]
         {
-            return Err(crate::tokio_rustls::rustls::Error::General(
-                "accept_invalid_certificate=true requires the 'dangerous-tls' feature of the my-tls crate to be enabled".to_string(),
-            ));
+            return Err(MyTlsError::DangerousTlsIsNotEnabled);
         }
     } else {
         builder.with_root_certificates(crate::ROOT_CERT_STORE.clone())
     };
 
     let client_config = if let Some(client_cert) = client_certificate {
-        let certified_key = client_cert.get_certified_key();
+        let certified_key = client_cert.get_certified_key()?;
 
         let mut config = config_builder.with_client_auth_cert(
             client_cert.cert_chain.clone(),
@@ -104,7 +103,8 @@ mod tests {
         let err = super::create_tls_client_config(&None).unwrap_err();
 
         match err {
-            crate::tokio_rustls::rustls::Error::General(msg) => {
+            crate::MyTlsError::NoCryptoProvider => {
+                let msg = err.to_string();
                 assert!(
                     msg.contains("No rustls CryptoProvider is installed"),
                     "{}",
@@ -173,22 +173,10 @@ mod danger {
     }
 
     impl AcceptAnyServerCert {
-        pub fn new() -> Self {
-            // `super::create_tls_client_config_ex` — the only constructor path —
-            // has already verified that a provider is installed.
-            let provider = CryptoProvider::get_default()
-                .expect(
-                    "A default CryptoProvider must be installed before building a TLS client config",
-                )
-                .clone();
-
+        /// `provider` is the one the config is built with, so the schemes this
+        /// verifier offers are the ones that config can verify.
+        pub fn new(provider: Arc<CryptoProvider>) -> Self {
             Self { provider }
-        }
-    }
-
-    impl Default for AcceptAnyServerCert {
-        fn default() -> Self {
-            Self::new()
         }
     }
 

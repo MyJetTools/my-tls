@@ -1,21 +1,23 @@
 use rust_extensions::date_time::DateTimeAsMicroseconds;
 use x509_parser::{num_bigint::BigUint, prelude::FromDer};
 
+use crate::MyTlsError;
+
 #[derive(Debug, Clone)]
 pub struct CrlRecord {
     pub serial: BigUint,
     pub revoked: DateTimeAsMicroseconds,
 }
 
-pub fn read(src: &[u8]) -> Result<Vec<CrlRecord>, String> {
-    let pem = pem::parse(src).unwrap();
+pub fn read(src: &[u8]) -> Result<Vec<CrlRecord>, MyTlsError> {
+    let pem = pem::parse(src)?;
 
     if pem.tag() != "X509 CRL" {
-        return Err("The provided file is not an X509 CRL".into());
+        return Err(MyTlsError::NotACrl);
     }
 
     let (_, list) =
-        x509_parser::revocation_list::CertificateRevocationList::from_der(pem.contents()).unwrap();
+        x509_parser::revocation_list::CertificateRevocationList::from_der(pem.contents())?;
 
     let mut result = Vec::new();
     for revoked_certificate in list.iter_revoked_certificates() {

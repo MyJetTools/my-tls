@@ -31,9 +31,14 @@ impl<'s> CertificatesIterator<'s> {
 
     fn locate_cert(&mut self) -> Option<usize> {
         let from_pos = self.find_pos(BEGIN_CERTIFICATE_MARKER)?;
-        self.find_pos(END_CERTIFICATE_MARKER)?;
+        let end_pos = self.find_pos(END_CERTIFICATE_MARKER)?;
 
-        self.iterator.advance(END_CERTIFICATE_MARKER.len())?;
+        // Not `advance`: it refuses to step onto the very end of the input, and the
+        // block of a file with no line break after its last END line - the bundle
+        // itself is one - would be lost with it. `find_pos` found the whole marker
+        // inside the input, so the position right after it is inside as well.
+        self.iterator
+            .set_pos(end_pos + END_CERTIFICATE_MARKER.len());
 
         Some(from_pos)
     }
@@ -94,5 +99,20 @@ MIIEKjCCAxKgAwIBAgIEOGPe+DANBgkqhkiG9w0BAQUFADCBtDEUMBIGA1UEChMLRW50cnVzdC5u
                 .as_bytes(),
             &certs.as_bytes()[result[1].0..result[1].1]
         );
+    }
+
+    /// No line break after the last END line - the way the bundle itself ends.
+    #[test]
+    fn a_block_that_ends_the_input_is_found() {
+        let cert = r#"-----BEGIN CERTIFICATE-----
+MIIDdTCCAl2gAwIBAgILBAAAAAABFUtaw5QwDQYJKoZIhvcNAQEFBQAwVzELMAkGA1UEBhMCQkUx
+-----END CERTIFICATE-----"#;
+        let certs = format!("{}\n{}", cert, cert);
+
+        let result: Vec<_> = CertificatesIterator::new(certs.as_bytes()).collect();
+
+        assert_eq!(2, result.len());
+        assert_eq!(certs.len(), result[1].1);
+        assert_eq!(cert.as_bytes(), &certs.as_bytes()[result[1].0..result[1].1]);
     }
 }
