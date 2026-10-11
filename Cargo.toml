@@ -71,8 +71,6 @@ rustls-pki-types = { version = "*" }
 rcgen = { version = "*", default-features = false, features = [
     "pem",
 ], optional = true }
-# time 0.3.48 breaks rcgen 0.14.8 (conflicting From impls, E0119); remove the cap when a fixed rcgen is out
-time = ">=0.3, <0.3.48"
 rustls-pemfile = { version = "*" }
 x509-parser = { version = "*" }
 # Pure-Rust PKCS#12/PFX parser, replacing the `openssl` crate. Unconditional on
