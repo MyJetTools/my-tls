@@ -24,24 +24,35 @@ pub fn generate<'s>(cn_name: impl Into<StrOrString<'s>>) -> Result<SslCertificat
     })
 }
 
+/// What both ways of generation below put into a certificate. rcgen takes the name for the
+/// SAN only, and its default subject is `CN=rcgen self signed cert`.
+fn certificate_params(cn_name: String) -> Result<rcgen::CertificateParams, rcgen::Error> {
+    let mut params = rcgen::CertificateParams::new(vec![cn_name.clone()])?;
+
+    params.distinguished_name = rcgen::DistinguishedName::new();
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, cn_name);
+
+    Ok(params)
+}
+
 /// Certificate generation backed by rcgen's own ring crypto.
 #[cfg(feature = "with-ring-crypto-providers")]
 fn generate_pk(cn_name: String) -> Result<(CertificateDer<'static>, String), rcgen::Error> {
-    use rcgen::*;
+    use rcgen::{KeyPair, PKCS_ECDSA_P384_SHA384};
 
-    let subject_alt_names = vec![cn_name];
+    // The algorithm is named, not left to `KeyPair::generate`: rcgen has already changed
+    // its default once, and the pure-Rust path below has to make the same certificate.
+    let key_pair = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384)?;
 
-    let certified_key = generate_simple_self_signed(subject_alt_names)?;
+    let cert = certificate_params(cn_name)?.self_signed(&key_pair)?;
 
-    let cert = certified_key.cert.der().clone();
-
-    let key_pair = certified_key.signing_key.serialize_pem();
-
-    Ok((cert, key_pair))
+    Ok((cert.der().clone(), key_pair.serialize_pem()))
 }
 
 /// Certificate generation with no C anywhere: rcgen is built without its own
-/// crypto backend, so we hand it a pure-Rust ECDSA P-256/SHA-256 signer.
+/// crypto backend, so we hand it a pure-Rust ECDSA P-384/SHA-384 signer.
 ///
 /// The output is shaped to match the ring path above - same key algorithm, same
 /// serial-number derivation, same rcgen defaults for validity and extensions -
@@ -51,31 +62,31 @@ fn generate_pk(cn_name: String) -> Result<(CertificateDer<'static>, String), rcg
     not(feature = "with-ring-crypto-providers")
 ))]
 fn generate_pk(cn_name: String) -> Result<(CertificateDer<'static>, String), rcgen::Error> {
-    use p256::ecdsa::signature::Signer;
-    use p256::ecdsa::{DerSignature, SigningKey as EcdsaSigningKey};
-    use p256::elliptic_curve::Generate;
-    use p256::pkcs8::{EncodePrivateKey, LineEnding};
-    use rcgen::{CertificateParams, PublicKeyData, SerialNumber, SignatureAlgorithm, SigningKey};
+    use p384::ecdsa::signature::Signer;
+    use p384::ecdsa::{DerSignature, SigningKey as EcdsaSigningKey};
+    use p384::elliptic_curve::Generate;
+    use p384::pkcs8::{EncodePrivateKey, LineEnding};
+    use rcgen::{PublicKeyData, SerialNumber, SignatureAlgorithm, SigningKey};
     use sha2::{Digest, Sha256};
 
-    struct P256Signer {
+    struct P384Signer {
         key: EcdsaSigningKey,
         public_der: Vec<u8>,
     }
 
-    impl PublicKeyData for P256Signer {
+    impl PublicKeyData for P384Signer {
         fn der_bytes(&self) -> &[u8] {
             &self.public_der
         }
 
         fn algorithm(&self) -> &'static SignatureAlgorithm {
-            &rcgen::PKCS_ECDSA_P256_SHA256
+            &rcgen::PKCS_ECDSA_P384_SHA384
         }
     }
 
-    impl SigningKey for P256Signer {
+    impl SigningKey for P384Signer {
         fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rcgen::Error> {
-            // PKCS_ECDSA_P256_SHA256 maps to ECDSA_P256_SHA256_ASN1_SIGNING, so
+            // PKCS_ECDSA_P384_SHA384 maps to ECDSA_P384_SHA384_ASN1_SIGNING, so
             // the signature must be ASN.1/DER encoded - not fixed-width r||s.
             let signature: DerSignature = self.key.sign(msg);
             Ok(signature.as_bytes().to_vec())
@@ -84,13 +95,13 @@ fn generate_pk(cn_name: String) -> Result<(CertificateDer<'static>, String), rcg
 
     let key = EcdsaSigningKey::generate();
 
-    // NistP256::COMPRESS_POINTS is false, so this is the uncompressed 0x04||X||Y
+    // NistP384::COMPRESS_POINTS is false, so this is the uncompressed 0x04||X||Y
     // form: the encoding ring also produces, and the one rcgen drops verbatim
     // into the SubjectPublicKeyInfo BIT STRING.
     let public_der = key.verifying_key().to_sec1_bytes().to_vec();
-    let signer = P256Signer { key, public_der };
+    let signer = P384Signer { key, public_der };
 
-    let mut params = CertificateParams::new(vec![cn_name])?;
+    let mut params = certificate_params(cn_name)?;
 
     // With its `crypto` feature rcgen derives the serial itself from the public
     // key; with no backend it requires the caller to supply one. Reproduce
@@ -117,9 +128,9 @@ fn generate_pk(cn_name: String) -> Result<(CertificateDer<'static>, String), rcg
 mod tests {
 
     /// Asserts the same properties for both generation paths - rcgen's ring
-    /// backend and our pure-Rust p256 signer - so the two features really are
+    /// backend and our pure-Rust p384 signer - so the two features really are
     /// interchangeable. Also covers the provider-agnostic signing path:
-    /// generation -> PEM -> rustls_pemfile -> ssl::load_signing_key ->
+    /// generation -> PEM -> load_private_key -> ssl::load_signing_key ->
     /// installed CryptoProvider.
     #[test]
     fn generate_private_key() {
@@ -131,11 +142,10 @@ mod tests {
         let (rest, cert) = x509_parser::parse_x509_certificate(&result.certificate).unwrap();
         assert!(rest.is_empty(), "trailing bytes after the certificate");
 
-        // ecdsa-with-SHA256 (RFC 5758) - rcgen's default, and what our signer
-        // advertises through PKCS_ECDSA_P256_SHA256.
+        // ecdsa-with-SHA384 (RFC 5758) - what both paths sign with.
         assert_eq!(
             cert.signature_algorithm.algorithm.to_id_string(),
-            "1.2.840.10045.4.3.2"
+            "1.2.840.10045.4.3.3"
         );
 
         // RFC 5280 caps serial numbers at 20 bytes and requires a non-negative
@@ -157,12 +167,13 @@ mod tests {
             .flatten()
             .collect();
         assert_eq!(sans, vec!["DNSName(localhost)".to_string()]);
+        assert_eq!(cert.subject().to_string(), "CN=localhost");
 
         // The generated key must be usable for signing, not just parseable.
         assert!(result
             .certified_key
             .key
-            .choose_scheme(&[tokio_rustls::rustls::SignatureScheme::ECDSA_NISTP256_SHA256])
+            .choose_scheme(&[tokio_rustls::rustls::SignatureScheme::ECDSA_NISTP384_SHA384])
             .is_some());
     }
 }

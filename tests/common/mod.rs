@@ -7,6 +7,31 @@
 //! openssl pkcs12 -export -inkey key.pem -in cert.pem -out client.p12 \
 //!     -passout pass:my-tls-test-password
 //! ```
+//!
+//! The same key has more certificates, and there is a key of none of them:
+//!
+//! ```text
+//! openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc \
+//!     -keyout ca-key.pem -out ca.pem -subj "/C=US/O=My TLS Test Authority/CN=test-ca-1" \
+//!     -not_before 20260101000000Z -not_after 20350101000000Z
+//!
+//! # chain.pem; no-cn-chain.pem is made with -subj "/" and
+//! # subjectAltName=critical,DNS:no-cn.my-tls-test,DNS:second.my-tls-test
+//! openssl req -new -key key.pem -subj "/C=CH/O=My TLS Test/CN=my-tls-test" \
+//!     -addext "subjectAltName=DNS:san.my-tls-test" -out leaf.csr
+//! openssl x509 -req -in leaf.csr -copy_extensions copy -CA ca.pem -CAkey ca-key.pem \
+//!     -not_before 20260101000000Z -not_after 20360101000000Z -out leaf.pem
+//! cat leaf.pem ca.pem > chain.pem
+//!
+//! openssl req -x509 -key key.pem -subj "/" -out no-expiry.pem \
+//!     -addext "subjectAltName=critical,IP:127.0.0.1" \
+//!     -not_before 20260101000000Z -not_after 99991231235959Z
+//!
+//! openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out other-key.pem
+//! ```
+//!
+//! `crls.pem` is two lists of `openssl ca -gencrl`, each of an authority of its own and
+//! with one certificate in it: 0x1001 is revoked on 2026-12-01, 0x1002 the day after.
 #![allow(dead_code)]
 
 use my_tls::tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -16,6 +41,16 @@ pub const KEY_PEM: &[u8] = include_bytes!("../fixtures/key.pem");
 pub const CERT_PEM: &[u8] = include_bytes!("../fixtures/cert.pem");
 pub const P12: &[u8] = include_bytes!("../fixtures/client.p12");
 pub const P12_PASSWORD: &str = "my-tls-test-password";
+
+/// `C=CH, O=My TLS Test, CN=my-tls-test` until 2036, and its issuer until 2035.
+pub const CHAIN_PEM: &[u8] = include_bytes!("../fixtures/chain.pem");
+/// The same with an empty subject: the names are in the SAN only.
+pub const NO_CN_CHAIN_PEM: &[u8] = include_bytes!("../fixtures/no-cn-chain.pem");
+/// For an IP address, until the end of 9999 - RFC 5280's way to say "never".
+pub const NO_EXPIRY_PEM: &[u8] = include_bytes!("../fixtures/no-expiry.pem");
+/// A key of the same kind as `key.pem`, and of no certificate here.
+pub const OTHER_KEY_PEM: &[u8] = include_bytes!("../fixtures/other-key.pem");
+pub const CRLS_PEM: &[u8] = include_bytes!("../fixtures/crls.pem");
 
 /// The certificate of `cert.pem`: its CN and when it expires.
 pub const CERT_CN: &str = "my-tls-test";
@@ -40,6 +75,12 @@ pub fn broken_key() -> PrivateKeyDer<'static> {
 /// The same 16 zero bytes as a PEM block: the PEM is fine, the key is not.
 pub const BROKEN_KEY_PEM: &[u8] =
     b"-----BEGIN PRIVATE KEY-----\nAAAAAAAAAAAAAAAAAAAAAA==\n-----END PRIVATE KEY-----\n";
+
+/// How `openssl` marks a key with a passphrase: a PKCS#8 one, and one of an older format.
+pub const ENCRYPTED_KEYS_PEM: [&[u8]; 2] = [
+    b"-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAAAAAAAAAAAAAAAAAAAA==\n-----END ENCRYPTED PRIVATE KEY-----\n",
+    b"-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00000000000000000000000000000000\n\nAAAAAAAAAAAAAAAAAAAAAA==\n-----END RSA PRIVATE KEY-----\n",
+];
 
 /// A `CERTIFICATE` block that is not base64: `!` is byte 33.
 pub const NOT_BASE64_CERT_PEM: &[u8] =

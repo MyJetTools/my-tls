@@ -40,6 +40,56 @@ fn the_empty_crl() {
         .is_empty());
 }
 
+/// The lists of several authorities in one file, a certificate among them: every revoked
+/// certificate counts, not the ones of the first list only.
+#[test]
+fn every_list_of_the_file_is_read() {
+    for src in [
+        common::CRLS_PEM.to_vec(),
+        [common::CERT_PEM, common::CRLS_PEM, common::CERT_PEM].concat(),
+    ] {
+        let revoked: Vec<_> = my_tls::crl::read(&src)
+            .unwrap()
+            .iter()
+            .map(|record| (record.serial.to_string(), record.revoked.to_rfc3339()))
+            .collect();
+
+        assert_eq!(
+            revoked,
+            [
+                (0x1001.to_string(), "2026-12-01T00:00:00+00:00".to_string()),
+                (0x1002.to_string(), "2026-12-02T00:00:00+00:00".to_string()),
+            ]
+        );
+    }
+}
+
+/// Cut the file at every length past the BEGIN line of its last list: whatever is lost,
+/// it is an error and not a shorter list of revoked certificates.
+#[test]
+fn a_list_that_is_cut_short() {
+    let src = common::CRLS_PEM.trim_ascii_end();
+    let begin = b"-----BEGIN X509 CRL-----";
+    let last = src
+        .windows(begin.len())
+        .rposition(|window| window == begin)
+        .unwrap();
+
+    for len in last + begin.len()..src.len() {
+        let err = my_tls::crl::read(&src[..len]).unwrap_err();
+
+        assert!(
+            matches!(err, MyTlsError::PemError(PemError::MissingEndLine)),
+            "cut at {} of {}: {:?}",
+            len,
+            src.len(),
+            err
+        );
+    }
+
+    assert_eq!(my_tls::crl::read(src).unwrap().len(), 2);
+}
+
 /// A key file given where a CRL is expected, with an empty line in it: the `pem` crate
 /// takes the lines above it for headers and quotes the first one.
 #[test]

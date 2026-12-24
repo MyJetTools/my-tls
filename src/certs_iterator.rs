@@ -1,8 +1,6 @@
 use rust_extensions::array_of_bytes_iterator::{ArrayOfBytesIterator, SliceIterator};
 
-pub static ALL_CERTIFICATES: &'static [u8] = std::include_bytes!("cacert-2023-08-22.pem");
-
-const BEGIN_CERTIFICATE_MARKER: &'static [u8] = b"-----BEGIN CERTIFICATE-----";
+pub(crate) const BEGIN_CERTIFICATE_MARKER: &'static [u8] = b"-----BEGIN CERTIFICATE-----";
 const END_CERTIFICATE_MARKER: &'static [u8] = b"-----END CERTIFICATE-----";
 
 pub struct CertificatesIterator<'s> {
@@ -34,9 +32,9 @@ impl<'s> CertificatesIterator<'s> {
         let end_pos = self.find_pos(END_CERTIFICATE_MARKER)?;
 
         // Not `advance`: it refuses to step onto the very end of the input, and the
-        // block of a file with no line break after its last END line - the bundle
-        // itself is one - would be lost with it. `find_pos` found the whole marker
-        // inside the input, so the position right after it is inside as well.
+        // last block of a file with no line break after its last END line would be
+        // lost with it. `find_pos` found the whole marker inside the input, so the
+        // position right after it is inside as well.
         self.iterator
             .set_pos(end_pos + END_CERTIFICATE_MARKER.len());
 
@@ -101,7 +99,7 @@ MIIEKjCCAxKgAwIBAgIEOGPe+DANBgkqhkiG9w0BAQUFADCBtDEUMBIGA1UEChMLRW50cnVzdC5u
         );
     }
 
-    /// No line break after the last END line - the way the bundle itself ends.
+    /// No line break after the last END line.
     #[test]
     fn a_block_that_ends_the_input_is_found() {
         let cert = r#"-----BEGIN CERTIFICATE-----

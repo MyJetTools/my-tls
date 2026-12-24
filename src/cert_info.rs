@@ -1,11 +1,21 @@
+use std::net::IpAddr;
+
 use rust_extensions::date_time::DateTimeAsMicroseconds;
-use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls_pki_types::{
+    pem::{Error as PemParserError, PemObject},
+    CertificateDer, PrivateKeyDer,
+};
+use tokio_rustls::rustls::{Error as RustlsError, InconsistentKeys};
+use x509_parser::prelude::{GeneralName, X509Certificate};
 
 use crate::MyTlsError;
 
 #[derive(Debug, Clone)]
 pub struct CertificateInfo {
+    /// What the certificate is issued to: its CN or, when it has none, the first DNS name
+    /// or IP address it is valid for. Nothing of its issuers is here.
     pub cn: String,
+    /// The earliest expiration in the whole chain, the issuers included.
     pub expires: DateTimeAsMicroseconds,
 }
 
@@ -26,6 +36,14 @@ impl SslCertificate {
 
         let cert_key = crate::ssl::calc_cert_key(&private_key, certs)?;
 
+        // rustls does not compare them here. Only a mismatch it is sure of counts: the
+        // provider may be unable to tell the public half of the key.
+        if let Err(RustlsError::InconsistentKeys(InconsistentKeys::KeyMismatch)) =
+            cert_key.keys_match()
+        {
+            return Err(MyTlsError::KeyMismatch);
+        }
+
         let result = SslCertificate(cert_key);
 
         Ok(result)
@@ -33,13 +51,17 @@ impl SslCertificate {
 
     pub fn get_cert_info(&self) -> Result<CertificateInfo, MyTlsError> {
         use x509_parser::prelude::FromDer;
-        use x509_parser::prelude::X509Certificate;
 
-        let mut found_cn = None;
+        let mut cn = None;
         let mut expires = None;
 
-        for cert_der in self.0.cert.iter() {
+        for (index, cert_der) in self.0.cert.iter().enumerate() {
             let (_, cert) = X509Certificate::from_der(cert_der)?;
+
+            // The certificate itself is the first one, the rest are its issuers.
+            if index == 0 {
+                cn = get_name(&cert);
+            }
 
             let expires_from_cer = cert.validity().not_after.to_datetime().unix_timestamp();
             match expires {
@@ -52,20 +74,6 @@ impl SslCertificate {
                     expires = Some(expires_from_cer);
                 }
             }
-
-            for attr in cert.subject().iter_attributes() {
-                // OID for Common Name
-                if let Ok(cn) = attr.as_str() {
-                    let value = match &found_cn {
-                        Some(found_cn) => {
-                            format!("{};{}", found_cn, cn)
-                        }
-                        None => cn.to_string(),
-                    };
-
-                    found_cn = Some(value);
-                }
-            }
         }
 
         // `new` refuses a file without certificates, so there is always one to expire.
@@ -74,8 +82,8 @@ impl SslCertificate {
         };
 
         let result = CertificateInfo {
-            cn: found_cn.unwrap_or_else(|| "Unknown".to_string()),
-            expires: DateTimeAsMicroseconds::from(expires),
+            cn: cn.unwrap_or_else(|| "Unknown".to_string()),
+            expires: crate::from_unix_seconds(expires),
         };
 
         Ok(result)
@@ -86,41 +94,55 @@ impl SslCertificate {
     }
 }
 
-// Load private key from file.
-//
-// The first private key of the PEM text, the way `rustls_pemfile::private_key` finds
-// it. That one reports what it stumbles on as an `io::Error` quoting the line, and the
-// line of a key that lost its line breaks is the key; `read_one_from_slice` runs the
-// same parser and says what is wrong without the line.
-pub fn load_private_key(src: Vec<u8>) -> Result<PrivateKeyDer<'static>, MyTlsError> {
-    let mut rest = src.as_slice();
+/// See [`CertificateInfo::cn`].
+fn get_name(cert: &X509Certificate<'_>) -> Option<String> {
+    let mut common_names = cert.subject().iter_common_name();
 
-    while let Some((item, remainder)) = rustls_pemfile::read_one_from_slice(rest)? {
-        match item {
-            rustls_pemfile::Item::Pkcs1Key(key) => return Ok(key.into()),
-            rustls_pemfile::Item::Pkcs8Key(key) => return Ok(key.into()),
-            rustls_pemfile::Item::Sec1Key(key) => return Ok(key.into()),
-            _ => rest = remainder,
-        }
+    if let Some(cn) = common_names.find_map(|cn| cn.as_str().ok()) {
+        return Some(cn.to_string());
     }
 
-    Err(MyTlsError::NoPrivateKey)
+    let san = cert.subject_alternative_name().ok()??;
+
+    san.value.general_names.iter().find_map(|name| match name {
+        GeneralName::DNSName(name) => Some(name.to_string()),
+        GeneralName::IPAddress(ip) => {
+            let v4 = <[u8; 4]>::try_from(*ip).map(IpAddr::from);
+            let ip = v4.or_else(|_| <[u8; 16]>::try_from(*ip).map(IpAddr::from));
+            Some(ip.ok()?.to_string())
+        }
+        _ => None,
+    })
 }
 
-// Every certificate of the PEM text, the way `rustls_pemfile::certs` finds them - read
-// the way `load_private_key` reads, since the text may hold the key as well.
-pub fn load_certs(src: Vec<u8>) -> Result<Vec<CertificateDer<'static>>, MyTlsError> {
-    let mut result = Vec::new();
-
-    let mut rest = src.as_slice();
-
-    while let Some((item, remainder)) = rustls_pemfile::read_one_from_slice(rest)? {
-        if let rustls_pemfile::Item::X509Certificate(cert) = item {
-            result.push(cert);
-        }
-
-        rest = remainder;
+/// The first private key of the PEM text. A broken block before it is an error.
+///
+/// The PEM parser quotes the line it stumbles on, and the line of a key that lost its
+/// line breaks is the key - so its error goes out as a [`crate::PemError`], which says
+/// what is wrong without the line.
+pub fn load_private_key(src: Vec<u8>) -> Result<PrivateKeyDer<'static>, MyTlsError> {
+    match PrivateKeyDer::from_pem_slice(&src) {
+        Ok(key) => Ok(key),
+        Err(_) if has_encrypted_key(&src) => Err(MyTlsError::EncryptedPrivateKey),
+        Err(PemParserError::NoItemsFound) => Err(MyTlsError::NoPrivateKey),
+        Err(err) => Err(err.into()),
     }
+}
 
-    Ok(result)
+/// PKCS#8 has a block of its own for an encrypted key. The older formats keep theirs and
+/// add headers to it, which the PEM parser takes for broken base64.
+fn has_encrypted_key(src: &[u8]) -> bool {
+    const PKCS8: &[u8] = b"-----BEGIN ENCRYPTED PRIVATE KEY-----";
+    const OLDER_FORMATS: &[u8] = b"Proc-Type: 4,ENCRYPTED";
+
+    [PKCS8, OLDER_FORMATS]
+        .iter()
+        .any(|marker| src.windows(marker.len()).any(|window| window == *marker))
+}
+
+/// Every certificate of the PEM text; none is not an error here. The text may hold the
+/// key as well, so a broken block is reported the way `load_private_key` reports it.
+pub fn load_certs(src: Vec<u8>) -> Result<Vec<CertificateDer<'static>>, MyTlsError> {
+    let certs = CertificateDer::pem_slice_iter(&src).collect::<Result<Vec<_>, _>>()?;
+    Ok(certs)
 }

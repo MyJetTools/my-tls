@@ -36,6 +36,10 @@ pub enum MyTlsError {
     RustTlsError(tokio_rustls::rustls::Error),
     /// There is no private key in the PEM text or in the PKCS#12 content.
     NoPrivateKey,
+    /// The private key of the PEM text is encrypted, and my-tls has no passphrase for it.
+    EncryptedPrivateKey,
+    /// The private key belongs to another certificate: every handshake would fail.
+    KeyMismatch,
     /// There is no certificate in the PEM text.
     NoCertificate,
     /// The PEM text given for a CRL holds something else.
@@ -67,6 +71,10 @@ impl fmt::Display for MyTlsError {
             ),
             Self::RustTlsError(err) => write!(f, "TLS error: {}", err),
             Self::NoPrivateKey => f.write_str("No private key found"),
+            Self::EncryptedPrivateKey => f.write_str(
+                "The private key is encrypted with a passphrase, and only a key without one can be used",
+            ),
+            Self::KeyMismatch => f.write_str("The private key does not match the certificate"),
             Self::NoCertificate => f.write_str("No certificate found"),
             Self::NotACrl => f.write_str("The provided file is not an X509 CRL"),
             Self::NoCryptoProvider => f.write_str(NO_CRYPTO_PROVIDER),
@@ -108,6 +116,8 @@ pub enum PemError {
     NotBase64,
     /// The text is not UTF-8.
     NotUtf8,
+    /// The PEM parser refuses the text for another reason - a block is too large for it.
+    Other,
 }
 
 impl fmt::Display for PemError {
@@ -126,6 +136,7 @@ impl fmt::Display for PemError {
             }
             Self::NotBase64 => "the content of a block is not base64",
             Self::NotUtf8 => "the text is not UTF-8",
+            Self::Other => "the PEM parser refuses the text (is a block of it too large?)",
         })
     }
 }
@@ -147,13 +158,17 @@ impl From<pem::PemError> for PemError {
     }
 }
 
-/// `rustls-pemfile` parses private keys and the certificates that go with them.
-impl From<rustls_pemfile::Error> for PemError {
-    fn from(err: rustls_pemfile::Error) -> Self {
+/// `rustls-pki-types` parses private keys and the certificates that go with them.
+impl From<rustls_pki_types::pem::Error> for PemError {
+    fn from(err: rustls_pki_types::pem::Error) -> Self {
+        use rustls_pki_types::pem::Error;
+
         match err {
-            rustls_pemfile::Error::MissingSectionEnd { .. } => Self::MissingEndLine,
-            rustls_pemfile::Error::IllegalSectionStart { .. } => Self::InvalidBeginLine,
-            rustls_pemfile::Error::Base64Decode(_) => Self::NotBase64,
+            Error::MissingSectionEnd { .. } => Self::MissingEndLine,
+            Error::IllegalSectionStart { .. } => Self::InvalidBeginLine,
+            Error::Base64Decode(_) => Self::NotBase64,
+            Error::NoItemsFound => Self::NoBlock,
+            _ => Self::Other,
         }
     }
 }
@@ -170,8 +185,8 @@ impl From<pem::PemError> for MyTlsError {
     }
 }
 
-impl From<rustls_pemfile::Error> for MyTlsError {
-    fn from(err: rustls_pemfile::Error) -> Self {
+impl From<rustls_pki_types::pem::Error> for MyTlsError {
+    fn from(err: rustls_pki_types::pem::Error) -> Self {
         Self::PemError(err.into())
     }
 }

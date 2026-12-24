@@ -1,9 +1,9 @@
 //! `pem_to_der` and `get_trusted_certs`: the certificates added to the bundled ones
-//! come from the settings, so a block of them that is not PEM is an error, not a
-//! panic. The bundle itself is a part of the crate, and every block of it is trusted.
+//! come from the settings, so what can not be trusted in them is an error - not a panic,
+//! and not a certificate left out in silence.
 mod common;
 
-use my_tls::{CertificatesIterator, MyTlsError, PemError, ALL_CERTIFICATES, ROOT_CERT_STORE};
+use my_tls::{CertificatesIterator, MyTlsError, PemError, ROOT_CERT_STORE};
 
 #[test]
 fn pem_to_der_with_garbage() {
@@ -34,45 +34,60 @@ fn other_certs_are_trusted_too() {
     assert_eq!(store.len(), ROOT_CERT_STORE.len() + 1);
 }
 
-fn begin_lines(src: &[u8]) -> usize {
-    src.windows(BEGIN.len())
-        .filter(|window| *window == BEGIN)
-        .count()
-}
-
-const BEGIN: &[u8] = b"-----BEGIN CERTIFICATE-----";
 const END: &[u8] = b"-----END CERTIFICATE-----";
 
-/// Every certificate of the bundle - as many as it has BEGIN lines - is found, is PEM
-/// that decodes, and is trusted. The bundle has no line break after its last END line.
+/// The bundled ones are Mozilla's, all of them.
 #[test]
-fn every_certificate_of_the_bundle_is_trusted() {
-    let blocks: Vec<_> = CertificatesIterator::new(ALL_CERTIFICATES).collect();
-    assert_eq!(blocks.len(), begin_lines(ALL_CERTIFICATES));
+fn the_bundled_certificates_are_trusted() {
+    assert!(!webpki_roots::TLS_SERVER_ROOTS.is_empty());
 
-    for (from, to) in blocks.iter().copied() {
-        my_tls::pem_to_der(&ALL_CERTIFICATES[from..to]).unwrap();
+    for store in [
+        ROOT_CERT_STORE.as_ref(),
+        &my_tls::get_trusted_certs(None).unwrap(),
+    ] {
+        assert_eq!(store.roots, webpki_roots::TLS_SERVER_ROOTS);
     }
-
-    assert_eq!(ROOT_CERT_STORE.len(), blocks.len());
-    assert_eq!(my_tls::get_trusted_certs(None).unwrap().len(), blocks.len());
 }
 
-/// A root bundle holds certificate authorities only. A server certificate in it is a
-/// trust anchor all the same: whoever holds its key could issue a certificate for any
-/// name, and every client of `ROOT_CERT_STORE` would take it.
+/// The settings name a file to be trusted, and there is nothing in it to trust.
 #[test]
-fn the_bundle_holds_no_server_certificate() {
-    for (from, to) in CertificatesIterator::new(ALL_CERTIFICATES) {
-        let der = my_tls::pem_to_der(&ALL_CERTIFICATES[from..to]).unwrap();
-        let (_, cert) = x509_parser::parse_x509_certificate(&der).unwrap();
+fn other_certs_without_a_certificate() {
+    for other_certs in [common::GARBAGE, common::KEY_PEM, b""] {
+        let err = my_tls::get_trusted_certs(Some(other_certs)).unwrap_err();
 
-        let is_ca = cert
-            .basic_constraints()
-            .unwrap()
-            .map(|basic_constraints| basic_constraints.value.ca);
+        assert!(matches!(err, MyTlsError::NoCertificate), "{:?}", err);
+    }
+}
 
-        assert_eq!(is_ca, Some(true), "{} is not a CA", cert.subject());
+#[test]
+fn other_certs_with_a_block_that_is_not_x509() {
+    for other_certs in [
+        common::NOT_X509_CERT_PEM.to_vec(),
+        [common::CERT_PEM, common::NOT_X509_CERT_PEM].concat(),
+    ] {
+        let err = my_tls::get_trusted_certs(Some(&other_certs)).unwrap_err();
+
+        assert!(matches!(err, MyTlsError::X509Error(_)), "{:?}", err);
+    }
+}
+
+/// The certificate that is cut short is not left out in silence, wherever it is.
+#[test]
+fn other_certs_that_are_cut_short() {
+    let cut = &common::CERT_PEM[..common::CERT_PEM.len() / 2];
+
+    for other_certs in [
+        cut.to_vec(),
+        [common::CERT_PEM, cut].concat(),
+        [cut, common::CERT_PEM].concat(),
+    ] {
+        let err = my_tls::get_trusted_certs(Some(&other_certs)).unwrap_err();
+
+        assert!(
+            matches!(err, MyTlsError::PemError(PemError::MissingEndLine)),
+            "{:?}",
+            err
+        );
     }
 }
 

@@ -1,6 +1,10 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use tokio_rustls::rustls::{client::ResolvesClientCert, crypto::CryptoProvider, ClientConfig};
+use tokio_rustls::rustls::{
+    client::{ResolvesClientCert, WantsClientCert},
+    crypto::CryptoProvider,
+    ClientConfig, ConfigBuilder,
+};
 
 use crate::{ClientCertificate, MyTlsError};
 
@@ -33,10 +37,61 @@ pub fn create_tls_client_config(
 /// When `accept_invalid_certificate == false` (the default) the behaviour is
 /// identical to [`create_tls_client_config`] — full verification against the
 /// bundled root CA store.
+///
+/// # TLS sessions
+///
+/// Without a client certificate the config is a clone of one that is built once per
+/// process, and the clones share their TLS sessions: the next connection to the same
+/// server resumes one instead of making a full handshake. A config with a client
+/// certificate is always a new one, with no sessions in it.
 pub fn create_tls_client_config_ex(
     client_certificate: &Option<ClientCertificate>,
     accept_invalid_certificate: bool,
 ) -> Result<ClientConfig, MyTlsError> {
+    let Some(client_cert) = client_certificate else {
+        return shared_client_config(accept_invalid_certificate);
+    };
+
+    let config_builder = create_config_builder(accept_invalid_certificate)?;
+
+    let certified_key = client_cert.get_certified_key()?;
+
+    let mut config = config_builder.with_client_auth_cert(
+        client_cert.cert_chain.clone(),
+        client_cert.private_key.clone_key(),
+    )?;
+
+    config.client_auth_cert_resolver = Arc::new(MyClientCertResolver(Arc::new(certified_key)));
+
+    Ok(config)
+}
+
+/// The config with no client certificate. The one that verifies the server and the one
+/// that does not are kept apart, and so are their sessions.
+fn shared_client_config(accept_invalid_certificate: bool) -> Result<ClientConfig, MyTlsError> {
+    static VERIFYING: OnceLock<ClientConfig> = OnceLock::new();
+    static ACCEPTING_ANY: OnceLock<ClientConfig> = OnceLock::new();
+
+    let shared = if accept_invalid_certificate {
+        &ACCEPTING_ANY
+    } else {
+        &VERIFYING
+    };
+
+    if let Some(config) = shared.get() {
+        return Ok(config.clone());
+    }
+
+    // Not inside of `get_or_init`: it can fail, and then the next call has to try again -
+    // the application may install its provider in between.
+    let config = create_config_builder(accept_invalid_certificate)?.with_no_client_auth();
+
+    Ok(shared.get_or_init(|| config).clone())
+}
+
+fn create_config_builder(
+    accept_invalid_certificate: bool,
+) -> Result<ConfigBuilder<ClientConfig, WantsClientCert>, MyTlsError> {
     #[cfg(any(
         feature = "with-ring-crypto-providers",
         feature = "with-rust-crypto-providers"
@@ -53,38 +108,22 @@ pub fn create_tls_client_config_ex(
     let builder = ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()?;
 
-    let config_builder = if accept_invalid_certificate {
+    if accept_invalid_certificate {
         #[cfg(feature = "dangerous-tls")]
         {
-            builder
+            Ok(builder
                 .dangerous()
                 .with_custom_certificate_verifier(Arc::new(danger::AcceptAnyServerCert::new(
                     provider.clone(),
-                )))
+                ))))
         }
         #[cfg(not(feature = "dangerous-tls"))]
         {
-            return Err(MyTlsError::DangerousTlsIsNotEnabled);
+            Err(MyTlsError::DangerousTlsIsNotEnabled)
         }
     } else {
-        builder.with_root_certificates(crate::ROOT_CERT_STORE.clone())
-    };
-
-    let client_config = if let Some(client_cert) = client_certificate {
-        let certified_key = client_cert.get_certified_key()?;
-
-        let mut config = config_builder.with_client_auth_cert(
-            client_cert.cert_chain.clone(),
-            client_cert.private_key.clone_key(),
-        )?;
-
-        config.client_auth_cert_resolver = Arc::new(MyClientCertResolver(Arc::new(certified_key)));
-        config
-    } else {
-        config_builder.with_no_client_auth()
-    };
-
-    Ok(client_config)
+        Ok(builder.with_root_certificates(crate::ROOT_CERT_STORE.clone()))
+    }
 }
 
 /// With neither provider feature my-tls installs nothing, so a build that also

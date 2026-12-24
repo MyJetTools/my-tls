@@ -1,7 +1,7 @@
 use rust_extensions::date_time::DateTimeAsMicroseconds;
 use x509_parser::{num_bigint::BigUint, prelude::FromDer};
 
-use crate::MyTlsError;
+use crate::{count_opened_blocks, from_unix_seconds, MyTlsError, PemError};
 
 #[derive(Debug, Clone)]
 pub struct CrlRecord {
@@ -9,24 +9,41 @@ pub struct CrlRecord {
     pub revoked: DateTimeAsMicroseconds,
 }
 
+/// The revoked certificates of every CRL of the PEM text: a file may hold the lists of
+/// several authorities. A list that is cut short is an error - the certificates it
+/// revokes must not pass for valid ones.
 pub fn read(src: &[u8]) -> Result<Vec<CrlRecord>, MyTlsError> {
-    let pem = pem::parse(src)?;
+    let blocks = pem::parse_many(src)?;
 
-    if pem.tag() != "X509 CRL" {
+    if blocks.len() < count_opened_blocks(src, b"-----BEGIN ") {
+        return Err(PemError::MissingEndLine.into());
+    }
+
+    if blocks.is_empty() {
+        return Err(PemError::NoBlock.into());
+    }
+
+    let lists: Vec<_> = blocks
+        .iter()
+        .filter(|block| block.tag() == "X509 CRL")
+        .collect();
+
+    if lists.is_empty() {
         return Err(MyTlsError::NotACrl);
     }
 
-    let (_, list) =
-        x509_parser::revocation_list::CertificateRevocationList::from_der(pem.contents())?;
-
     let mut result = Vec::new();
-    for revoked_certificate in list.iter_revoked_certificates() {
-        result.push(CrlRecord {
-            serial: revoked_certificate.serial().clone(),
-            revoked: DateTimeAsMicroseconds::from(revoked_certificate.revocation_date.timestamp()),
-        });
 
-        //println!("Itm: {:?}",  );
+    for list in lists {
+        let (_, list) =
+            x509_parser::revocation_list::CertificateRevocationList::from_der(list.contents())?;
+
+        for revoked_certificate in list.iter_revoked_certificates() {
+            result.push(CrlRecord {
+                serial: revoked_certificate.serial().clone(),
+                revoked: from_unix_seconds(revoked_certificate.revocation_date.timestamp()),
+            });
+        }
     }
 
     Ok(result)

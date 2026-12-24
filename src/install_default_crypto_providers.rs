@@ -6,16 +6,22 @@
 /// Which provider gets installed depends on the enabled feature:
 ///
 /// * `with-ring-crypto-providers` — ring. Battle-tested, but its build compiles
-///   bundled C, so a C toolchain is required.
-/// * `with-rust-crypto-providers` — graviola. No C anywhere, but limited to
-///   x86_64/aarch64 and far less widely deployed.
+///   bundled C, so a C toolchain is required, and it has no post-quantum key
+///   exchange.
+/// * `with-rust-crypto-providers` — graviola. No C anywhere and it prefers the
+///   post-quantum `X25519MLKEM768`, but it is limited to x86_64/aarch64 and far
+///   less widely deployed. On a CPU without the instructions it needs - Cargo.toml
+///   lists them - it panics, not here but at the first use.
 ///
 /// Enabling both (as `--all-features` does) is allowed and picks ring, so the
 /// safer implementation wins by default. With neither feature this function does
 /// not exist at all and the consumer installs a provider of its own choosing.
 ///
 /// [`CryptoProvider`]: crate::tokio_rustls::rustls::crypto::CryptoProvider
+// rustls 0.23.48 deprecates the ring provider for one reason: it has no post-quantum key
+// exchange. That is a known trade-off of this feature, described above and in Cargo.toml.
 #[cfg(feature = "with-ring-crypto-providers")]
+#[allow(deprecated)]
 pub fn install_default_crypto_providers() {
     let _ = crate::tokio_rustls::rustls::crypto::ring::default_provider().install_default();
 }

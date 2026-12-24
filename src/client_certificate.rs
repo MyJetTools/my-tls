@@ -49,16 +49,19 @@ impl ClientCertificate {
         })
     }
 
-    pub fn clone(&self) -> Self {
-        Self {
-            private_key: self.private_key.clone_key(),
-            cert_chain: self.cert_chain.clone(),
-        }
-    }
-
     pub fn get_certified_key(
         &self,
     ) -> Result<tokio_rustls::rustls::sign::CertifiedKey, MyTlsError> {
         crate::ssl::calc_cert_key(&self.private_key, self.cert_chain.clone())
+    }
+}
+
+/// Not derived: rustls makes copying a private key an explicit `clone_key`.
+impl Clone for ClientCertificate {
+    fn clone(&self) -> Self {
+        Self {
+            private_key: self.private_key.clone_key(),
+            cert_chain: self.cert_chain.clone(),
+        }
     }
 }

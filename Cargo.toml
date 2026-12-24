@@ -24,22 +24,30 @@ default = []
 # before asking my-tls for a `ClientConfig` or a `CertifiedKey`. Those calls read
 # the installed provider through `CryptoProvider::key_provider`, so any provider
 # works; if none is installed they return an error rather than panicking.
+#
+# ring has no post-quantum key exchange, and for that rustls deprecates its ring
+# provider since 0.23.48. The graviola feature below does have it.
 with-ring-crypto-providers = ["dep:rcgen", "rcgen/ring", "tokio-rustls/ring"]
 # The pure-Rust alternative to the feature above: same functionality, no C
 # toolchain anywhere. Uses rustls-graviola as the CryptoProvider (its assembly is
 # embedded in Rust via global_asm!, and it has no build script at all), and drives
-# rcgen with our own p256-based signer instead of rcgen's ring backend.
+# rcgen with our own p384-based signer instead of rcgen's ring backend.
 #
-# Trade-offs vs ring: graviola supports ONLY x86_64 and aarch64 - it is a hard
-# compile_error! on any other architecture - and it is a much younger, far less
-# widely deployed crypto implementation than ring. Prefer the ring feature unless
-# the C toolchain is what you need to get rid of.
+# Trade-offs vs ring: graviola supports ONLY x86_64 and aarch64 - with this feature
+# the crate does not compile for any other architecture - and it is a much younger,
+# far less widely deployed crypto implementation than ring. Prefer the ring feature
+# unless the C toolchain is what you need to get rid of.
+#
+# It also needs a CPU with aes, pclmulqdq, bmi1, adx, avx and avx2 on x86_64, or with
+# neon, aes, pmull and sha2 on aarch64, and PANICS at its first call on any other one.
+# Servers have had these for years, but a virtual machine with a generic CPU model may
+# not show them to its guest: give it the CPU of its host.
 #
 # If both provider features are enabled - which `--all-features` does - ring wins.
 with-rust-crypto-providers = [
     "dep:rustls-graviola",
     "dep:rcgen",
-    "dep:p256",
+    "dep:p384",
     "dep:sha2",
 ]
 # Unlocks the dangerous, opt-in code path (`create_tls_client_config_ex` with
@@ -64,6 +72,9 @@ lazy_static = "*"
 rust-extensions = { tag = "0.1.5", git = "https://github.com/MyJetTools/rust-extensions.git" }
 pem = "*"
 rustls-pki-types = { version = "*" }
+# Mozilla's root certificates. A crate and not a file of our own, so that `cargo update`
+# brings the new ones along with everything else.
+webpki-roots = { version = "*" }
 # Only used by `self_signed_cert`. `default-features = false` keeps rcgen's own
 # crypto backend out: `with-ring-crypto-providers` adds `rcgen/ring`, while
 # `with-rust-crypto-providers` supplies a pure-Rust signer instead. Never enable
@@ -71,25 +82,24 @@ rustls-pki-types = { version = "*" }
 rcgen = { version = "*", default-features = false, features = [
     "pem",
 ], optional = true }
-rustls-pemfile = { version = "*" }
 x509-parser = { version = "*" }
 # Pure-Rust PKCS#12/PFX parser, replacing the `openssl` crate. Unconditional on
 # purpose: it needs no crypto provider and no C toolchain, so it costs consumers
 # nothing and it gives Windows the PKCS#12 support the openssl-based code never
 # had (that code was `cfg(unix)`-only).
-p12-keystore = { version = "0.3" }
+p12-keystore = { version = "0.4" }
 # --- pure-Rust crypto stack, all gated behind `with-rust-crypto-providers` ---
 # rustls CryptoProvider with no C at all: graviola ships its assembly inside Rust
 # via global_asm! and has no build script.
 rustls-graviola = { version = "0.4", optional = true }
-# ECDSA P-256/SHA-256 signer for rcgen, replacing rcgen's ring backend. 0.14 and
+# ECDSA P-384/SHA-384 signer for rcgen, replacing rcgen's ring backend. 0.14 and
 # not 0.13 on purpose: it uses sha2 0.11, which unifies with what p12-keystore
 # already pulls instead of duplicating sha2/digest.
-p256 = { version = "0.14", features = ["ecdsa", "pkcs8"], optional = true }
+p384 = { version = "0.14", features = ["ecdsa", "pkcs8"], optional = true }
 # Only used to derive the certificate serial number exactly the way rcgen does.
 sha2 = { version = "0.11", optional = true }
 
 [dev-dependencies]
 # The library only needs `fs`; the tests of `ClientCertificate::from_pks12_file`
-# need a runtime to await it on.
-tokio = { version = "*", features = ["fs", "rt", "macros"] }
+# need a runtime to await it on, and the ones of TLS sessions an in-memory connection.
+tokio = { version = "*", features = ["fs", "rt", "macros", "io-util"] }
